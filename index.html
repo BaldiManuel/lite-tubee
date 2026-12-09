@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YouTube Ligero</title>
+<style>
+body{margin:0;padding:8px;font-family:Arial,Helvetica,sans-serif;font-size:14px;background:#222;color:#eee}
+h1{font-size:18px;margin:0 0 8px}
+form{margin:0 0 6px}
+input.url{width:60%;max-width:480px;padding:4px}
+button,select{padding:4px 8px;font-size:14px}
+#error{color:#f88;min-height:18px;margin:4px 0}
+#estado{color:#9c9;min-height:18px;margin:4px 0}
+#app{max-width:800px;background:#222}
+#caja{position:relative;width:100%;background:#000}
+#caja:before{content:"";display:block;padding-top:56.25%}
+#reproductor{position:absolute;top:0;left:0;width:100%;height:100%;border:0}
+#controles{padding:6px 0}
+#controles *{margin-right:6px;vertical-align:middle}
+label{margin-right:2px}
+/* Modo pantalla completa (se activa por JS) */
+#app.fs{max-width:none;width:100%;height:100%;position:relative}
+#app.fs #caja{position:absolute;top:0;left:0;right:0;bottom:48px}
+#app.fs #caja:before{display:none}
+#app.fs #controles{position:absolute;left:0;right:0;bottom:0;padding:8px}
+</style>
+</head>
+<body>
+<h1>YouTube Ligero</h1>
+
+<form id="formulario" action="#">
+  <label for="url">Enlace o ID del vídeo:</label>
+  <input type="text" id="url" class="url" placeholder="https://www.youtube.com/watch?v=...">
+  <button type="submit" id="cargar">Cargar</button>
+</form>
+
+<div id="error" role="alert"></div>
+
+<div id="app">
+  <div id="caja"><div id="reproductor"></div></div>
+  <div id="controles">
+    <button type="button" id="btnPlay" disabled>Reproducir</button>
+    <label for="volumen">Volumen:</label>
+    <input type="range" id="volumen" min="0" max="100" value="100" disabled>
+    <button type="button" id="btnMute" disabled>Silenciar</button>
+    <label for="calidad">Calidad:</label>
+    <select id="calidad" disabled>
+      <option value="default">Automática</option>
+      <option value="tiny">144p</option>
+      <option value="small">240p</option>
+      <option value="medium">360p</option>
+      <option value="large">480p</option>
+      <option value="hd720">720p</option>
+    </select>
+    <button type="button" id="btnFs" disabled>Pantalla completa</button>
+  </div>
+</div>
+
+<div id="estado"></div>
+<noscript>Esta página necesita JavaScript para funcionar.</noscript>
+
+<script>
+(function () {
+  var jugador = null, apiLista = false, listo = false;
+  var idPendiente = null, idActual = null;
+  var nombres = {tiny:'144p', small:'240p', medium:'360p', large:'480p', hd720:'720p', hd1080:'1080p', highres:'Muy alta', 'default':'Automática'};
+
+  function $(id) { return document.getElementById(id); }
+  function error(msg) { $('error').innerHTML = ''; $('error').appendChild(document.createTextNode(msg || '')); }
+  function estado(msg) { $('estado').innerHTML = ''; $('estado').appendChild(document.createTextNode(msg || '')); }
+  function habilitar(si) {
+    var ids = ['btnPlay', 'volumen', 'btnMute', 'calidad', 'btnFs'], i;
+    for (i = 0; i < ids.length; i++) { $(ids[i]).disabled = !si; }
+  }
+  function escuchar(el, ev, fn) {
+    if (el.addEventListener) { el.addEventListener(ev, fn, false); }
+    else if (el.attachEvent) { el.attachEvent('on' + ev, fn); }
+  }
+
+  /* Extrae el ID de 11 caracteres desde una URL o un ID directo */
+  function extraerId(t) {
+    t = (t || '').replace(/^\s+|\s+$/g, '');
+    if (/^[A-Za-z0-9_-]{11}$/.test(t)) { return t; }
+    var m = t.match(/(?:youtu\.be\/|[?&]v=|\/embed\/|\/shorts\/|\/live\/|\/v\/)([A-Za-z0-9_-]{11})/);
+    return m ? m[1] : null;
+  }
+
+  /* Carga de la IFrame API de YouTube */
+  function cargarApi() {
+    var s = document.createElement('script');
+    s.src = 'https://www.youtube.com/iframe_api';
+    s.onerror = function () { error('No se pudo cargar la API de YouTube. Revisa tu conexión.'); };
+    document.getElementsByTagName('head')[0].appendChild(s);
+    window.setTimeout(function () {
+      if (!apiLista) { error('La API de YouTube no responde. Tu navegador o conexión podrían no ser compatibles.'); }
+    }, 15000);
+  }
+  window.onYouTubeIframeAPIReady = function () {
+    apiLista = true;
+    if (idPendiente) { crear(idPendiente); }
+  };
+
+  function crear(id) {
+    try {
+      jugador = new YT.Player('reproductor', {
+        width: '100%', height: '100%', videoId: id,
+        playerVars: {controls: 0, rel: 0, modestbranding: 1, fs: 0, iv_load_policy: 3, disablekb: 1, playsinline: 1},
+        events: {onReady: alListo, onStateChange: alCambiarEstado, onError: alFallar}
+      });
+      idActual = id;
+    } catch (e) {
+      error('No se pudo iniciar el reproductor en este navegador.');
+    }
+  }
+
+  function cargar() {
+    error(''); estado('');
+    var id = extraerId($('url').value);
+    if (!id) { error('No se pudo cargar el vídeo. Verifica el enlace o el ID.'); return; }
+    if (jugador && listo) {
+      try { jugador.loadVideoById(id); idActual = id; }
+      catch (e) { error('No se pudo cargar el vídeo. Verifica el enlace o el ID.'); }
+    } else if (apiLista && !jugador) {
+      crear(id);
+    } else {
+      idPendiente = id;
+      estado('Cargando el reproductor...');
+    }
+  }
+
+  function alListo() {
+    listo = true; habilitar(true); estado('');
+    try { $('volumen').value = jugador.getVolume(); } catch (e) {}
+  }
+
+  function alCambiarEstado(ev) {
+    $('btnPlay').innerHTML = (ev.data === 1) ? 'Pausa' : 'Reproducir';
+    if (ev.data === 1) { window.setTimeout(informarCalidad, 2500); }
+  }
+
+  function alFallar(ev) {
+    var m = {
+      2: 'El ID del vídeo no es válido.',
+      5: 'Tu navegador no pudo reproducir este vídeo (error del reproductor HTML5).',
+      100: 'El vídeo no existe o es privado.',
+      101: 'El propietario no permite reproducir este vídeo fuera de YouTube.',
+      150: 'El propietario no permite reproducir este vídeo fuera de YouTube.',
+      153: 'Error de configuración: abre la página desde http(s):// y no desde file://.'
+    };
+    error(m[ev.data] || 'No se pudo cargar el vídeo. Verifica el enlace o el ID.');
+  }
+
+  function alternarPlay() {
+    if (!listo) { return; }
+    try {
+      if (jugador.getPlayerState() === 1) { jugador.pauseVideo(); } else { jugador.playVideo(); }
+    } catch (e) { error('No se pudo controlar la reproducción.'); }
+  }
+
+  function cambiarVolumen() {
+    if (!listo) { return; }
+    var v = parseInt($('volumen').value, 10);
+    if (isNaN(v)) { return; }
+    try { jugador.unMute(); jugador.setVolume(v); } catch (e) {}
+  }
+
+  function alternarMute() {
+    if (!listo) { return; }
+    try {
+      if (jugador.isMuted()) { jugador.unMute(); $('btnMute').innerHTML = 'Silenciar'; }
+      else { jugador.mute(); $('btnMute').innerHTML = 'Activar sonido'; }
+    } catch (e) {}
+  }
+
+  /* Calidad: YouTube puede ignorar la petición (ver notas) */
+  function cambiarCalidad() {
+    if (!listo || !idActual) { return; }
+    var q = $('calidad').value;
+    try {
+      var t = jugador.getCurrentTime() || 0;
+      jugador.setPlaybackQuality(q);
+      jugador.loadVideoById({videoId: idActual, startSeconds: t, suggestedQuality: q});
+      estado('Aplicando calidad ' + nombres[q] + '...');
+    } catch (e) {
+      error('Tu navegador no permite cambiar la calidad.');
+    }
+  }
+  function informarCalidad() {
+    try {
+      var real = jugador.getPlaybackQuality();
+      var pedida = $('calidad').value;
+      var txt = 'Calidad actual reportada por YouTube: ' + (nombres[real] || real) + '.';
+      if (pedida !== 'default' && real !== pedida) { txt += ' (YouTube no aplicó exactamente la calidad pedida.)'; }
+      estado(txt);
+    } catch (e) {}
+  }
+
+  /* Pantalla completa con prefijos */
+  function pantallaCompleta() {
+    var el = $('app');
+    var activo = document.fullscreenElement || document.webkitFullscreenElement ||
+                 document.mozFullScreenElement || document.msFullscreenElement;
+    var fallo = function () { error('Tu navegador no permite la pantalla completa.'); };
+    try {
+      if (activo) {
+        var salir = document.exitFullscreen || document.webkitExitFullscreen ||
+                    document.mozCancelFullScreen || document.msExitFullscreen;
+        if (salir) { salir.call(document); } else { fallo(); }
+      } else {
+        var pedir = el.requestFullscreen || el.webkitRequestFullscreen ||
+                    el.mozRequestFullScreen || el.msRequestFullscreen;
+        if (pedir) {
+          var p = pedir.call(el);
+          if (p && p['catch']) { p['catch'](fallo); }
+        } else { fallo(); }
+      }
+    } catch (e) { fallo(); }
+  }
+  function alCambiarFs() {
+    var activo = document.fullscreenElement || document.webkitFullscreenElement ||
+                 document.mozFullScreenElement || document.msFullscreenElement;
+    $('app').className = activo ? 'fs' : '';
+  }
+
+  /* Eventos */
+  $('formulario').onsubmit = function () { cargar(); return false; };
+  $('btnPlay').onclick = alternarPlay;
+  $('btnMute').onclick = alternarMute;
+  $('btnFs').onclick = pantallaCompleta;
+  $('calidad').onchange = cambiarCalidad;
+  $('volumen').onchange = cambiarVolumen;
+  $('volumen').oninput = cambiarVolumen;
+  var evs = ['fullscreenchange', 'webkitfullscreenchange', 'mozfullscreenchange', 'MSFullscreenChange'], i;
+  for (i = 0; i < evs.length; i++) { escuchar(document, evs[i], alCambiarFs); }
+
+  cargarApi();
+})();
+</script>
+</body>
+</html>
